@@ -8,6 +8,12 @@ import type { AppState } from "@excalidraw/excalidraw/types";
 
 import { STORAGE_KEYS } from "../app_constants";
 
+import {
+  DEFAULT_PAGE_ID,
+  getPageAppStateStorageKey,
+  getPageElementsStorageKey,
+} from "./pageNavigation";
+
 export const saveUsernameToLocalStorage = (username: string) => {
   try {
     localStorage.setItem(
@@ -34,13 +40,24 @@ export const importUsernameFromLocalStorage = (): string | null => {
   return null;
 };
 
-export const importFromLocalStorage = () => {
+export const importFromLocalStorage = (pageId?: string) => {
   let savedElements = null;
   let savedState = null;
 
   try {
-    savedElements = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
-    savedState = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+    if (pageId) {
+      savedElements = localStorage.getItem(getPageElementsStorageKey(pageId));
+      savedState = localStorage.getItem(getPageAppStateStorageKey(pageId));
+      if (!savedElements && pageId === DEFAULT_PAGE_ID) {
+        savedElements = localStorage.getItem(
+          STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
+        );
+        savedState = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+      }
+    } else {
+      savedElements = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
+      savedState = localStorage.getItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+    }
   } catch (error: any) {
     // Unable to access localStorage
     console.error(error);
@@ -71,6 +88,40 @@ export const importFromLocalStorage = () => {
     }
   }
   return { elements, appState };
+};
+
+export const savePageDataToLocalStorage = (
+  pageId: string,
+  elements: ExcalidrawElement[],
+  appState: Partial<AppState> | null,
+) => {
+  try {
+    localStorage.setItem(
+      getPageElementsStorageKey(pageId),
+      JSON.stringify(elements),
+    );
+    localStorage.setItem(
+      getPageAppStateStorageKey(pageId),
+      JSON.stringify(appState ? clearAppStateForLocalStorage(appState) : null),
+    );
+  } catch (error) {
+    console.error(`Unable to save page ${pageId}`, error);
+    throw error;
+  }
+};
+
+export const removePageDataFromLocalStorage = (pageId: string) => {
+  try {
+    localStorage.removeItem(getPageElementsStorageKey(pageId));
+    localStorage.removeItem(getPageAppStateStorageKey(pageId));
+    if (pageId === DEFAULT_PAGE_ID) {
+      localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS);
+      localStorage.removeItem(STORAGE_KEYS.LOCAL_STORAGE_APP_STATE);
+    }
+  } catch (error) {
+    console.error(`Unable to remove page ${pageId}`, error);
+    throw error;
+  }
 };
 
 export const getElementsStorageSize = () => {

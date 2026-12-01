@@ -148,8 +148,8 @@ import { fontProviders } from "./data/googleFonts";
 
 import "./index.scss";
 
-import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
 import { AppSidebar } from "./components/AppSidebar";
+import { activePageIdAtom } from "./data/pageNavigation";
 
 import type { CollabAPI } from "./collab/Collab";
 
@@ -219,6 +219,7 @@ const shareableLinkConfirmDialog = {
 const initializeScene = async (opts: {
   collabAPI: CollabAPI | null;
   excalidrawAPI: ExcalidrawImperativeAPI;
+  pageId: string;
 }): Promise<
   { scene: ExcalidrawInitialDataState | null } & (
     | { isExternalScene: true; id: string; key: string }
@@ -232,7 +233,7 @@ const initializeScene = async (opts: {
   );
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
 
-  const localDataState = importFromLocalStorage();
+  const localDataState = importFromLocalStorage(opts.pageId);
 
   let scene: Omit<
     RestoredDataState,
@@ -379,6 +380,12 @@ const ExcalidrawWrapper = () => {
 
   const [errorMessage, setErrorMessage] = useState("");
   const isCollabDisabled = isRunningInIframe();
+  const [activePageId, setActivePageId] = useAtom(activePageIdAtom);
+  const activePageIdRef = useRef(activePageId);
+  const pageSwitchAppliedPageIdRef = useRef<string | null>(null);
+  const [pageNavigationInitialized, setPageNavigationInitialized] =
+    useState(false);
+  activePageIdRef.current = activePageId;
 
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
 
@@ -533,7 +540,7 @@ const ExcalidrawWrapper = () => {
               ),
             ]);
           });
-        } else if (isInitialLoad) {
+        } else {
           if (fileIds.length) {
             LocalData.fileStorage
               .getFiles(fileIds)
@@ -548,15 +555,76 @@ const ExcalidrawWrapper = () => {
                 });
               });
           }
-          // on fresh load, clear unused files from IDB (from previous
-          // session)
-          LocalData.fileStorage.clearObsoleteFiles({
-            currentFileIds: fileIds,
-          });
+          if (isInitialLoad) {
+            // on fresh load, clear unused files from IDB (from previous session)
+            LocalData.fileStorage.clearObsoleteFiles({
+              currentFileIds: fileIds,
+            });
+          }
         }
       }
     },
     [collabAPI, excalidrawAPI],
+  );
+
+  const loadPage = useCallback(
+    (pageId: string) => {
+      if (!excalidrawAPI) {
+        return;
+      }
+
+      LocalData.flushSave();
+      activePageIdRef.current = pageId;
+      LocalData.pauseSave("page-switch");
+      try {
+        const localDataState = importFromLocalStorage(pageId);
+        const currentAppState = excalidrawAPI.getAppState();
+        const restoredAppState = restoreAppState(localDataState.appState, null);
+        const scene = {
+          elements: restoreElements(localDataState.elements, null, {
+            repairBindings: true,
+            deleteInvisibleElements: true,
+          }),
+          appState: {
+            ...restoredAppState,
+            openSidebar: currentAppState.openSidebar,
+            defaultSidebarDockedPreference:
+              currentAppState.defaultSidebarDockedPreference,
+            theme: currentAppState.theme,
+            activeTool: currentAppState.activeTool,
+            preferredSelectionTool: currentAppState.preferredSelectionTool,
+            penMode: currentAppState.penMode,
+            penDetected: currentAppState.penDetected,
+            isLoading: false,
+          },
+        };
+
+        excalidrawAPI.history.clear();
+        excalidrawAPI.updateScene({
+          ...scene,
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+        loadImages({ scene, isExternalScene: false });
+      } finally {
+        LocalData.resumeSave("page-switch");
+      }
+    },
+    [excalidrawAPI, loadImages],
+  );
+
+  const selectPage = useCallback(
+    (pageId: string) => {
+      if (pageId === activePageIdRef.current) {
+        return;
+      }
+      setActivePageId(pageId);
+      if (!pageNavigationInitialized) {
+        return;
+      }
+      pageSwitchAppliedPageIdRef.current = pageId;
+      loadPage(pageId);
+    },
+    [loadPage, pageNavigationInitialized, setActivePageId],
   );
 
   useEffect(() => {
@@ -564,9 +632,16 @@ const ExcalidrawWrapper = () => {
       return;
     }
 
-    initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
+    const initialPageId = activePageIdRef.current;
+    initializeScene({
+      collabAPI,
+      excalidrawAPI,
+      pageId: initialPageId,
+    }).then(async (data) => {
       loadImages(data, /* isInitialLoad */ true);
       initialStatePromiseRef.current.promise.resolve(data.scene);
+      pageSwitchAppliedPageIdRef.current = initialPageId;
+      setPageNavigationInitialized(true);
     });
 
     const onHashChange = async (event: HashChangeEvent) => {
@@ -581,7 +656,11 @@ const ExcalidrawWrapper = () => {
         }
         excalidrawAPI.updateScene({ appState: { isLoading: true } });
 
-        initializeScene({ collabAPI, excalidrawAPI }).then((data) => {
+        initializeScene({
+          collabAPI,
+          excalidrawAPI,
+          pageId: activePageIdRef.current,
+        }).then((data) => {
           loadImages(data);
           if (data.scene) {
             excalidrawAPI.updateScene({
@@ -606,7 +685,9 @@ const ExcalidrawWrapper = () => {
       ) {
         // don't sync if local state is newer or identical to browser state
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE)) {
-          const localDataState = importFromLocalStorage();
+          const localDataState = importFromLocalStorage(
+            activePageIdRef.current,
+          );
           const username = importUsernameFromLocalStorage();
           setLangCode(getPreferredLanguage());
           excalidrawAPI.updateScene({
@@ -697,6 +778,19 @@ const ExcalidrawWrapper = () => {
   }, [isCollabDisabled, collabAPI, excalidrawAPI, setLangCode, loadImages]);
 
   useEffect(() => {
+    if (!excalidrawAPI || !pageNavigationInitialized) {
+      return;
+    }
+
+    if (pageSwitchAppliedPageIdRef.current === activePageId) {
+      pageSwitchAppliedPageIdRef.current = null;
+      return;
+    }
+
+    loadPage(activePageId);
+  }, [activePageId, excalidrawAPI, pageNavigationInitialized, loadPage]);
+
+  useEffect(() => {
     const unloadHandler = (event: BeforeUnloadEvent) => {
       LocalData.flushSave();
 
@@ -733,33 +827,41 @@ const ExcalidrawWrapper = () => {
     // this check is redundant, but since this is a hot path, it's best
     // not to evaludate the nested expression every time
     if (!LocalData.isSavePaused()) {
-      LocalData.save(elements, appState, files, () => {
-        if (excalidrawAPI) {
-          let didChange = false;
+      LocalData.save(
+        elements,
+        appState,
+        files,
+        () => {
+          if (excalidrawAPI) {
+            let didChange = false;
 
-          const elements = excalidrawAPI
-            .getSceneElementsIncludingDeleted()
-            .map((element) => {
-              if (
-                LocalData.fileStorage.shouldUpdateImageElementStatus(element)
-              ) {
-                const newElement = newElementWith(element, { status: "saved" });
-                if (newElement !== element) {
-                  didChange = true;
+            const elements = excalidrawAPI
+              .getSceneElementsIncludingDeleted()
+              .map((element) => {
+                if (
+                  LocalData.fileStorage.shouldUpdateImageElementStatus(element)
+                ) {
+                  const newElement = newElementWith(element, {
+                    status: "saved",
+                  });
+                  if (newElement !== element) {
+                    didChange = true;
+                  }
+                  return newElement;
                 }
-                return newElement;
-              }
-              return element;
-            });
+                return element;
+              });
 
-          if (didChange) {
-            excalidrawAPI.updateScene({
-              elements,
-              captureUpdate: CaptureUpdateAction.NEVER,
-            });
+            if (didChange) {
+              excalidrawAPI.updateScene({
+                elements,
+                captureUpdate: CaptureUpdateAction.NEVER,
+              });
+            }
           }
-        }
-      });
+        },
+        activePageIdRef.current,
+      );
     }
 
     // Render the debug scene if the debug canvas is available
@@ -1017,12 +1119,6 @@ const ExcalidrawWrapper = () => {
 
           return (
             <div className="excalidraw-ui-top-right">
-              {excalidrawAPI?.getEditorInterface().formFactor === "desktop" && (
-                <ExcalidrawPlusPromoBanner
-                  isSignedIn={isExcalidrawPlusSignedUser}
-                />
-              )}
-
               {collabError.message && <CollabError collabError={collabError} />}
               <LiveCollaborationTrigger
                 isCollaborating={isCollaborating}
@@ -1118,7 +1214,7 @@ const ExcalidrawWrapper = () => {
           }}
         />
 
-        <AppSidebar />
+        <AppSidebar onPageSelect={selectPage} />
 
         {errorMessage && (
           <ErrorDialog onClose={() => setErrorMessage("")}>

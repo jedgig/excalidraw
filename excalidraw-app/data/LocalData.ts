@@ -44,6 +44,11 @@ import { SAVE_TO_LOCAL_STORAGE_TIMEOUT, STORAGE_KEYS } from "../app_constants";
 import { FileManager } from "./FileManager";
 import { FileStatusStore } from "./fileStatusStore";
 import { Locker } from "./Locker";
+import {
+  DEFAULT_PAGE_ID,
+  getPageAppStateStorageKey,
+  getPageElementsStorageKey,
+} from "./pageNavigation";
 import { updateBrowserStateVersion } from "./tabSync";
 
 const filesStore = createStore("files-db", "files-store");
@@ -73,6 +78,7 @@ class LocalFileManager extends FileManager {
 const saveDataStateToLocalStorage = (
   elements: readonly ExcalidrawElement[],
   appState: AppState,
+  pageId?: string,
 ) => {
   const localStorageQuotaExceeded = appJotaiStore.get(
     localStorageQuotaExceededAtom,
@@ -87,14 +93,28 @@ const saveDataStateToLocalStorage = (
       _appState.openSidebar = null;
     }
 
-    localStorage.setItem(
-      STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
-      JSON.stringify(getNonDeletedElements(elements)),
-    );
-    localStorage.setItem(
-      STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
-      JSON.stringify(_appState),
-    );
+    const serializedElements = JSON.stringify(getNonDeletedElements(elements));
+    const serializedAppState = JSON.stringify(_appState);
+    if (pageId) {
+      localStorage.setItem(
+        getPageElementsStorageKey(pageId),
+        serializedElements,
+      );
+      localStorage.setItem(
+        getPageAppStateStorageKey(pageId),
+        serializedAppState,
+      );
+    }
+    if (!pageId || pageId === DEFAULT_PAGE_ID) {
+      localStorage.setItem(
+        STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
+        serializedElements,
+      );
+      localStorage.setItem(
+        STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
+        serializedAppState,
+      );
+    }
     updateBrowserStateVersion(STORAGE_KEYS.VERSION_DATA_STATE);
     if (localStorageQuotaExceeded) {
       appJotaiStore.set(localStorageQuotaExceededAtom, false);
@@ -119,7 +139,7 @@ const isQuotaExceededError = (error: any) => {
   );
 };
 
-type SavingLockTypes = "collaboration";
+type SavingLockTypes = "collaboration" | "page-switch";
 
 export class LocalData {
   private static _save = debounce(
@@ -128,8 +148,9 @@ export class LocalData {
       appState: AppState,
       files: BinaryFiles,
       onFilesSaved: () => void,
+      pageId?: string,
     ) => {
-      saveDataStateToLocalStorage(elements, appState);
+      saveDataStateToLocalStorage(elements, appState, pageId);
 
       await this.fileStorage.saveFiles({
         elements,
@@ -146,10 +167,11 @@ export class LocalData {
     appState: AppState,
     files: BinaryFiles,
     onFilesSaved: () => void,
+    pageId?: string,
   ) => {
     // we need to make the `isSavePaused` check synchronously (undebounced)
     if (!this.isSavePaused()) {
-      this._save(elements, appState, files, onFilesSaved);
+      this._save(elements, appState, files, onFilesSaved, pageId);
     }
   };
 
