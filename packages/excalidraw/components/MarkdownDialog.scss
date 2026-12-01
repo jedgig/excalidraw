@@ -1,0 +1,82 @@
+@use "../css/variables.module" as *;
+
+.excalidraw {
+  .MarkdownDialog {
+    .MarkdownDialog__body {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 1rem;
+      min-height: 340px;
+    }
+
+    .MarkdownDialog__editor,
+    .MarkdownDialog__preview {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      gap: 0.5rem;
+    }
+
+    .MarkdownDialog__editor label,
+    .MarkdownDialog__previewTitle {
+      font-weight: 600;
+    }
+
+    .MarkdownDialog__editor textarea {
+      flex: 1;
+      min-height: 280px;
+      resize: vertical;
+      padding: 0.75rem;
+      border: 1px solid var(--default-border-color);
+      border-radius: 0.5rem;
+      background: var(--island-bg-color);
+      color: var(--text-primary-color);
+      font: 14px/1.5 monospace;
+    }
+
+    .MarkdownDialog__hint {
+      color: var(--text-secondary-color);
+      font-size: 0.75rem;
+    }
+
+    .MarkdownDialog__previewCanvas {
+      flex: 1;
+      min-height: 280px;
+      overflow: auto;
+      padding: 0.5rem;
+      border: 1px solid var(--default-border-color);
+      border-radius: 0.5rem;
+      background: var(--island-bg-color);
+    }
+
+    .MarkdownDialog__previewCanvas img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .MarkdownDialog__error {
+      margin-top: 0.75rem;
+      color: $color-red-6;
+      font-size: 0.875rem;
+    }
+
+    .MarkdownDialog__actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      margin-top: 1rem;
+    }
+
+    @include isMobile {
+      .MarkdownDialog__body {
+        grid-template-columns: 1fr;
+      }
+
+      .MarkdownDialog__editor textarea,
+      .MarkdownDialog__previewCanvas {
+        min-height: 200px;
+      }
+    }
+  }
+}

@@ -139,12 +139,28 @@ const lazyChunksPlugin = (
 export default defineConfig(({ mode }) => {
   // To load .env variables
   const envVars = loadEnv(mode, `../`);
+  const isDesktopBuild = process.env.VITE_APP_DESKTOP === "true";
+  const desktopPwaRegisterStub: Plugin = {
+    name: "desktop-pwa-register-stub",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === "virtual:pwa-register") {
+        return "\0desktop-pwa-register";
+      }
+    },
+    load(id) {
+      if (id === "\0desktop-pwa-register") {
+        return "export const registerSW = () => () => {};";
+      }
+    },
+  };
   // mermaid (+ its many deps & per-diagram chunks) is lazy-loaded and large,
   // so we don't precache it (the app caches it once the TTD dialog is opened,
   // see `cacheMermaidChunks`). Populated at build time by `lazyChunksPlugin`.
   const mermaidChunkFileNames = new Set<string>();
   // https://vitejs.dev/config/
   return {
+    base: isDesktopBuild ? "./" : "/",
     server: {
       port: Number(envVars.VITE_APP_PORT || 3000),
       // open the browser
@@ -299,214 +315,224 @@ export default defineConfig(({ mode }) => {
         },
       }),
       svgrPlugin(),
-      ViteEjsPlugin(),
-      VitePWA({
-        registerType: "autoUpdate",
-        devOptions: {
-          /* set this flag to true to enable in Development mode */
-          enabled: envVars.VITE_APP_ENABLE_PWA === "true",
-        },
+      ViteEjsPlugin({ DESKTOP: isDesktopBuild }),
+      ...(isDesktopBuild ? [desktopPwaRegisterStub] : []),
+      ...(isDesktopBuild
+        ? []
+        : [
+            VitePWA({
+              registerType: "autoUpdate",
+              devOptions: {
+                /* set this flag to true to enable in Development mode */
+                enabled: envVars.VITE_APP_ENABLE_PWA === "true",
+              },
 
-        workbox: {
-          // Serve the cached app shell only for the paths the app lives on
-          // (matched against pathname + search). Anything else goes to the
-          // network, so that unknown paths get the server's 404.
-          // To add a path, add it to APP_ROUTES.
-          navigateFallbackAllowlist: [
-            /^\/(\?|$)/,
-            ...Object.values(APP_ROUTES).map(
-              (route) => new RegExp(`^${route}(\\?|$)`),
-            ),
-          ],
-          // don't precache fonts, locales and separate chunks
-          globIgnores: [
-            "404.html",
-            "fonts.css",
-            "**/locales/**",
-            "service-worker.js",
-            "**/*.chunk-*.js",
-            // CodeMirrorEditor can't be assigned a `.chunk` name via
-            // manualChunks because Rollup would hoist shared deps (React)
-            // via a static import from the main bundle, defeating lazy
-            // loading. So we exclude it by name instead.
-            "**/CodeMirrorEditor-*.js",
-            // lazy-loaded Firebase SDK, only needed for collab/sharing, which
-            // require network anyway
-            "**/firebaseSDK-*.js",
-          ],
-          // mermaid chunks are excluded here rather than via `globIgnores`
-          // as their file names are arbitrary
-          manifestTransforms: [
-            (entries) => ({
-              manifest: entries.filter(
-                (entry) => !mermaidChunkFileNames.has(entry.url),
-              ),
-              warnings: [],
+              workbox: {
+                // Serve the cached app shell only for the paths the app lives on
+                // (matched against pathname + search). Anything else goes to the
+                // network, so that unknown paths get the server's 404.
+                // To add a path, add it to APP_ROUTES.
+                navigateFallbackAllowlist: [
+                  /^\/(\?|$)/,
+                  ...Object.values(APP_ROUTES).map(
+                    (route) => new RegExp(`^${route}(\\?|$)`),
+                  ),
+                ],
+                // don't precache fonts, locales and separate chunks
+                globIgnores: [
+                  "404.html",
+                  "fonts.css",
+                  "**/locales/**",
+                  "service-worker.js",
+                  "**/*.chunk-*.js",
+                  // CodeMirrorEditor can't be assigned a `.chunk` name via
+                  // manualChunks because Rollup would hoist shared deps (React)
+                  // via a static import from the main bundle, defeating lazy
+                  // loading. So we exclude it by name instead.
+                  "**/CodeMirrorEditor-*.js",
+                  // lazy-loaded Firebase SDK, only needed for collab/sharing, which
+                  // require network anyway
+                  "**/firebaseSDK-*.js",
+                ],
+                // mermaid chunks are excluded here rather than via `globIgnores`
+                // as their file names are arbitrary
+                manifestTransforms: [
+                  (entries) => ({
+                    manifest: entries.filter(
+                      (entry) => !mermaidChunkFileNames.has(entry.url),
+                    ),
+                    warnings: [],
+                  }),
+                ],
+                runtimeCaching: [
+                  {
+                    urlPattern: new RegExp(".+.woff2"),
+                    handler: "CacheFirst",
+                    options: {
+                      cacheName: "fonts",
+                      expiration: {
+                        maxEntries: 1000,
+                        maxAgeSeconds: 60 * 60 * 24 * 90, // 90 days
+                      },
+                      cacheableResponse: {
+                        // 0 to cache "opaque" responses from cross-origin requests (i.e. CDN)
+                        statuses: [0, 200],
+                      },
+                    },
+                  },
+                  {
+                    urlPattern: new RegExp("fonts.css"),
+                    handler: "StaleWhileRevalidate",
+                    options: {
+                      cacheName: "fonts",
+                      expiration: {
+                        maxEntries: 50,
+                      },
+                    },
+                  },
+                  {
+                    // A Google font's stylesheet, which lists the font's files:
+                    // what resolving a `google:` font asks for first (the files
+                    // themselves fall under the `.woff2` rule above). Without it
+                    // such a font resolves offline only for as long as the
+                    // browser's HTTP cache happens to hold the stylesheet, a day
+                    // by Google's headers. Served from the cache and refreshed in
+                    // the background - the files stay at the urls an older
+                    // stylesheet lists.
+                    urlPattern: new RegExp(
+                      "^https://fonts\\.googleapis\\.com/css2\\?",
+                    ),
+                    handler: "StaleWhileRevalidate",
+                    options: {
+                      cacheName: "google-fonts-stylesheets",
+                      expiration: {
+                        maxEntries: 100,
+                        maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
+                      },
+                      cacheableResponse: {
+                        // a CORS response - never an opaque one, which could be
+                        // an error page
+                        statuses: [200],
+                      },
+                    },
+                  },
+                  {
+                    urlPattern: new RegExp("locales/[^/]+.js"),
+                    handler: "CacheFirst",
+                    options: {
+                      cacheName: "locales",
+                      expiration: {
+                        maxEntries: 50,
+                        maxAgeSeconds: 60 * 60 * 24 * 30, // <== 30 days
+                      },
+                    },
+                  },
+                  {
+                    urlPattern: new RegExp(
+                      "(.chunk-.+|CodeMirrorEditor-.+)\\.js",
+                    ),
+                    handler: "CacheFirst",
+                    options: {
+                      cacheName: "chunk",
+                      expiration: {
+                        maxEntries: 50,
+                        maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
+                      },
+                    },
+                  },
+                  {
+                    urlPattern: new RegExp("/assets/[^/]+\\.js$"),
+                    handler: "CacheFirst",
+                    options: {
+                      cacheName: "lazy-chunks",
+                      expiration: {
+                        maxEntries: 200,
+                        maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
+                      },
+                    },
+                  },
+                ],
+                maximumFileSizeToCacheInBytes: 2.3 * 1024 ** 2, // 2.3MB
+              },
+              manifest: {
+                short_name: "Excalidraw",
+                name: "Excalidraw",
+                description:
+                  "Excalidraw is a whiteboard tool that lets you easily sketch diagrams that have a hand-drawn feel to them.",
+                icons: [
+                  {
+                    src: "android-chrome-192x192.png",
+                    sizes: "192x192",
+                    type: "image/png",
+                  },
+                  {
+                    src: "apple-touch-icon.png",
+                    type: "image/png",
+                    sizes: "180x180",
+                  },
+                  {
+                    src: "favicon-32x32.png",
+                    sizes: "32x32",
+                    type: "image/png",
+                  },
+                  {
+                    src: "favicon-16x16.png",
+                    sizes: "16x16",
+                    type: "image/png",
+                  },
+                ],
+                start_url: "/",
+                id: "excalidraw",
+                display: "standalone",
+                theme_color: "#121212",
+                background_color: "#ffffff",
+                file_handlers: [
+                  {
+                    action: "/",
+                    accept: {
+                      "application/vnd.excalidraw+json": [".excalidraw"],
+                    },
+                  },
+                ],
+                screenshots: [
+                  {
+                    src: "/screenshots/virtual-whiteboard.png",
+                    type: "image/png",
+                    sizes: "462x945",
+                  },
+                  {
+                    src: "/screenshots/wireframe.png",
+                    type: "image/png",
+                    sizes: "462x945",
+                  },
+                  {
+                    src: "/screenshots/illustration.png",
+                    type: "image/png",
+                    sizes: "462x945",
+                  },
+                  {
+                    src: "/screenshots/shapes.png",
+                    type: "image/png",
+                    sizes: "462x945",
+                  },
+                  {
+                    src: "/screenshots/collaboration.png",
+                    type: "image/png",
+                    sizes: "462x945",
+                  },
+                  {
+                    src: "/screenshots/export.png",
+                    type: "image/png",
+                    sizes: "462x945",
+                  },
+                ],
+              },
             }),
-          ],
-          runtimeCaching: [
-            {
-              urlPattern: new RegExp(".+.woff2"),
-              handler: "CacheFirst",
-              options: {
-                cacheName: "fonts",
-                expiration: {
-                  maxEntries: 1000,
-                  maxAgeSeconds: 60 * 60 * 24 * 90, // 90 days
-                },
-                cacheableResponse: {
-                  // 0 to cache "opaque" responses from cross-origin requests (i.e. CDN)
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: new RegExp("fonts.css"),
-              handler: "StaleWhileRevalidate",
-              options: {
-                cacheName: "fonts",
-                expiration: {
-                  maxEntries: 50,
-                },
-              },
-            },
-            {
-              // A Google font's stylesheet, which lists the font's files:
-              // what resolving a `google:` font asks for first (the files
-              // themselves fall under the `.woff2` rule above). Without it
-              // such a font resolves offline only for as long as the
-              // browser's HTTP cache happens to hold the stylesheet, a day
-              // by Google's headers. Served from the cache and refreshed in
-              // the background - the files stay at the urls an older
-              // stylesheet lists.
-              urlPattern: new RegExp(
-                "^https://fonts\\.googleapis\\.com/css2\\?",
-              ),
-              handler: "StaleWhileRevalidate",
-              options: {
-                cacheName: "google-fonts-stylesheets",
-                expiration: {
-                  maxEntries: 100,
-                  maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
-                },
-                cacheableResponse: {
-                  // a CORS response - never an opaque one, which could be
-                  // an error page
-                  statuses: [200],
-                },
-              },
-            },
-            {
-              urlPattern: new RegExp("locales/[^/]+.js"),
-              handler: "CacheFirst",
-              options: {
-                cacheName: "locales",
-                expiration: {
-                  maxEntries: 50,
-                  maxAgeSeconds: 60 * 60 * 24 * 30, // <== 30 days
-                },
-              },
-            },
-            {
-              urlPattern: new RegExp("(.chunk-.+|CodeMirrorEditor-.+)\\.js"),
-              handler: "CacheFirst",
-              options: {
-                cacheName: "chunk",
-                expiration: {
-                  maxEntries: 50,
-                  maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
-                },
-              },
-            },
-            {
-              urlPattern: new RegExp("/assets/[^/]+\\.js$"),
-              handler: "CacheFirst",
-              options: {
-                cacheName: "lazy-chunks",
-                expiration: {
-                  maxEntries: 200,
-                  maxAgeSeconds: 60 * 60 * 24 * 90, // <== 90 days
-                },
-              },
-            },
-          ],
-          maximumFileSizeToCacheInBytes: 2.3 * 1024 ** 2, // 2.3MB
-        },
-        manifest: {
-          short_name: "Excalidraw",
-          name: "Excalidraw",
-          description:
-            "Excalidraw is a whiteboard tool that lets you easily sketch diagrams that have a hand-drawn feel to them.",
-          icons: [
-            {
-              src: "android-chrome-192x192.png",
-              sizes: "192x192",
-              type: "image/png",
-            },
-            {
-              src: "apple-touch-icon.png",
-              type: "image/png",
-              sizes: "180x180",
-            },
-            {
-              src: "favicon-32x32.png",
-              sizes: "32x32",
-              type: "image/png",
-            },
-            {
-              src: "favicon-16x16.png",
-              sizes: "16x16",
-              type: "image/png",
-            },
-          ],
-          start_url: "/",
-          id: "excalidraw",
-          display: "standalone",
-          theme_color: "#121212",
-          background_color: "#ffffff",
-          file_handlers: [
-            {
-              action: "/",
-              accept: {
-                "application/vnd.excalidraw+json": [".excalidraw"],
-              },
-            },
-          ],
-          screenshots: [
-            {
-              src: "/screenshots/virtual-whiteboard.png",
-              type: "image/png",
-              sizes: "462x945",
-            },
-            {
-              src: "/screenshots/wireframe.png",
-              type: "image/png",
-              sizes: "462x945",
-            },
-            {
-              src: "/screenshots/illustration.png",
-              type: "image/png",
-              sizes: "462x945",
-            },
-            {
-              src: "/screenshots/shapes.png",
-              type: "image/png",
-              sizes: "462x945",
-            },
-            {
-              src: "/screenshots/collaboration.png",
-              type: "image/png",
-              sizes: "462x945",
-            },
-            {
-              src: "/screenshots/export.png",
-              type: "image/png",
-              sizes: "462x945",
-            },
-          ],
-        },
-      }),
+          ]),
       createHtmlPlugin({
+        inject: {
+          data: { DESKTOP: isDesktopBuild },
+        },
         minify: true,
       }),
     ],

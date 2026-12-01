@@ -33,6 +33,7 @@ import {
   bucketFillIcon,
   mermaidLogoIcon,
   MagicIcon,
+  MarkdownIcon,
   stickyNoteToolIcon,
 } from "./icons";
 
@@ -283,6 +284,14 @@ export const MobileToolbar = ({ app, setAppState }: MobileToolbarProps) => {
               {t("toolBar.image")}
             </DropdownMenu.Item>
           )}
+          <DropdownMenu.Item
+            onSelect={() => app.setOpenDialog({ name: "markdown" })}
+            icon={MarkdownIcon}
+            shortcut="M"
+            data-testid="toolbar-markdown"
+          >
+            {t("markdown.title")}
+          </DropdownMenu.Item>
           <DropdownMenu.Item
             onSelect={() => app.setActiveTool({ type: "stickynote" })}
             icon={stickyNoteToolIcon}

@@ -411,6 +411,15 @@ export const TextIcon = createIcon(
   tablerIconProps,
 );
 
+export const MarkdownIcon = createIcon(
+  <g strokeWidth="1.5">
+    <path d="M4 5h16v14H4z" />
+    <path d="M7 15V9l2 3 2-3v6" />
+    <path d="M14 9h4m-2 0v6m0 0-2-2m2 2 2-2" />
+  </g>,
+  tablerIconProps,
+);
+
 export const TextSizeIcon = createIcon(
   <g stroke="currentColor" strokeWidth="1.5">
     <path stroke="none" d="M0 0h24v24H0z" fill="none" />

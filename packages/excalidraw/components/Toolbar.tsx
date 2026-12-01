@@ -8,6 +8,7 @@ import { t } from "../i18n";
 
 import { useEditorInterface, useStylesPanelMode } from "./App";
 import { HintViewer } from "./HintViewer";
+import { IconButton } from "./IconButton";
 import { Island } from "./Island";
 import { LockButton } from "./LockButton";
 import { PenModeButton } from "./PenModeButton";
@@ -18,6 +19,7 @@ import {
   EmbedIcon,
   frameToolIcon,
   ImageIcon,
+  MarkdownIcon,
   LassoIcon,
   laserPointerToolIcon,
   bucketFillIcon,
@@ -306,6 +308,16 @@ export const Toolbar = ({
           <FreedrawToolButton {...toolProps} />
         )}
         <TextToolButton {...toolProps} />
+        <IconButton
+          type="button"
+          icon={MarkdownIcon}
+          aria-label={t("markdown.title")}
+          aria-keyshortcuts="M"
+          title={t("markdown.title")}
+          keyBindingLabel="M"
+          data-testid="toolbar-markdown"
+          onClick={() => app.setOpenDialog({ name: "markdown" })}
+        />
         <StickyNoteToolButton {...toolProps} />
         <EraserToolButton {...toolProps} />
 

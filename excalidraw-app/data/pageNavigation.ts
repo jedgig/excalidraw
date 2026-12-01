@@ -1,5 +1,12 @@
 import { atom } from "../app-jotai";
 
+import {
+  getActiveStorageServerId,
+  getStorageServer,
+  reportStorageServerError,
+  saveServerNavigation,
+} from "./serverStorage";
+
 export type PageNode =
   | {
       id: string;
@@ -39,7 +46,7 @@ const DEFAULT_TREE: PageNode[] = [
   },
 ];
 
-const isPageNode = (node: unknown): node is PageNode => {
+export const isPageNode = (node: unknown): node is PageNode => {
   if (!node || typeof node !== "object") {
     return false;
   }
@@ -84,7 +91,12 @@ export const hasFolderId = (tree: PageNode[], folderId: string): boolean =>
       (node.id === folderId || hasFolderId(node.children, folderId)),
   );
 
-const navigation = (() => {
+const getDefaultNavigation = () => ({
+  tree: DEFAULT_TREE,
+  activePageId: DEFAULT_PAGE_ID,
+});
+
+export const loadLocalPageNavigation = () => {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
@@ -110,13 +122,37 @@ const navigation = (() => {
   } catch (error) {
     console.error("Unable to load page navigation", error);
   }
-  return { tree: DEFAULT_TREE, activePageId: DEFAULT_PAGE_ID };
-})();
+  return getDefaultNavigation();
+};
+
+const navigation =
+  getActiveStorageServerId() === "local"
+    ? loadLocalPageNavigation()
+    : { tree: [], activePageId: "" };
 
 export const pageTreeAtom = atom<PageNode[]>(navigation.tree);
 export const activePageIdAtom = atom(navigation.activePageId);
 
 export const savePageNavigation = (tree: PageNode[], activePageId: string) => {
+  const serverId = getActiveStorageServerId();
+  const server = serverId === "local" ? null : getStorageServer(serverId);
+  if (serverId === "local") {
+    savePageNavigationLocally(tree, activePageId);
+  } else if (server) {
+    saveServerNavigation(server, tree, activePageId).catch(
+      reportStorageServerError,
+    );
+  } else {
+    reportStorageServerError(
+      new Error("No se encontró la configuración del servidor seleccionado."),
+    );
+  }
+};
+
+export const savePageNavigationLocally = (
+  tree: PageNode[],
+  activePageId: string,
+) => {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ tree, activePageId }));
   } catch (error) {

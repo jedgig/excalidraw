@@ -1,0 +1,57 @@
+{
+  "name": "excalidraw-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "desktopName": "excalidraw",
+  "description": "Excalidraw desktop whiteboard",
+  "homepage": "https://excalidraw.com",
+  "author": {
+    "name": "Excalidraw Desktop contributors",
+    "email": "noreply@example.com"
+  },
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "package:deb": "electron-builder --linux deb --x64",
+    "package:mac": "electron-builder --mac dmg --arm64 --x64"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.excalidraw.desktop",
+    "productName": "Excalidraw",
+    "directories": {
+      "output": "../dist/desktop-packages"
+    },
+    "files": [
+      "main.cjs"
+    ],
+    "extraResources": [
+      {
+        "from": "../excalidraw-app/dist/desktop",
+        "to": "renderer"
+      }
+    ],
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "category": "Graphics",
+      "maintainer": "Excalidraw Desktop contributors <noreply@example.com>",
+      "syncDesktopName": true,
+      "icon": "../public/android-chrome-512x512.png",
+      "artifactName": "excalidraw-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.graphics-design",
+      "icon": "icon.icns",
+      "identity": null,
+      "artifactName": "excalidraw-${version}-${arch}.${ext}"
+    }
+  }
+}

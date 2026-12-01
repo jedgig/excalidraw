@@ -357,6 +357,18 @@
     "mermaidToExcalidraw": "Mermaid to Excalidraw",
     "convertElementType": "Toggle shape type"
   },
+  "markdown": {
+    "title": "Markdown",
+    "editTitle": "Edit Markdown",
+    "source": "Markdown source",
+    "placeholder": "# Heading\n\nWrite formatted text here...",
+    "hint": "Supports headings, lists, bold, italic, code, and links.",
+    "preview": "Preview",
+    "insert": "Insert",
+    "update": "Update",
+    "tooLong": "Markdown is limited to 20,000 characters.",
+    "insertError": "Couldn't insert the Markdown object."
+  },
   "bucketfill": {
     "noRegion": "Couldn't find an enclosed region to fill here.",
     "tooComplex": "This region is too complex to fill."

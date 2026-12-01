@@ -35,7 +35,7 @@
     "jotai": "2.11.0",
     "react": "19.0.0",
     "react-dom": "19.0.0",
-    "socket.io-client": "4.7.2",
+    "socket.io-client": "4.8.4",
     "uqr": "0.1.2",
     "vite-plugin-html": "3.2.2"
   },
@@ -44,6 +44,7 @@
     "build-node": "node ./scripts/build-node.js",
     "build:app:docker": "cross-env VITE_APP_DISABLE_SENTRY=true vite build",
     "build:app": "cross-env VITE_APP_GIT_SHA=$VERCEL_GIT_COMMIT_SHA cross-env VITE_APP_ENABLE_TRACKING=true vite build",
+    "build:desktop": "cross-env VITE_APP_DESKTOP=true VITE_APP_DISABLE_SENTRY=true VITE_APP_ENABLE_TRACKING=false vite build --outDir dist/desktop --emptyOutDir && cross-env BUILD_DIR=dist/desktop node ../scripts/build-version.js",
     "build:version": "node ../scripts/build-version.js",
     "build": "yarn build:app && yarn build:version",
     "start": "yarn && vite",

@@ -63,6 +63,101 @@ describe("AppSidebar multipage", () => {
     appJotaiStore.set(activePageIdAtom, initialActivePageId);
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("offers a custom server menu with a flow to add a server", async () => {
+    await render(<ExcalidrawApp />);
+    await waitFor(() => expect(h.app).toBeDefined());
+
+    await act(async () => {
+      await h.app.toggleSidebar({ name: "default", tab: "pages" });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Servidor: Local" }));
+    expect(screen.queryByRole("button", { name: "Excalidraw" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Añadir servidor" }));
+    expect(
+      await screen.findByLabelText("Dirección del servidor"),
+    ).toBeDefined();
+    expect(screen.getByLabelText("Contraseña común")).toBeDefined();
+  });
+
+  it("allows editing a configured server from the server menu", async () => {
+    localStorage.setItem(
+      "excalidraw-storage-servers",
+      JSON.stringify([
+        {
+          id: "server-1",
+          name: "Dibujos",
+          url: "http://127.0.0.1:8787",
+          password: "secret",
+        },
+      ]),
+    );
+    await render(<ExcalidrawApp />);
+    await waitFor(() => expect(h.app).toBeDefined());
+
+    await act(async () => {
+      await h.app.toggleSidebar({ name: "default", tab: "pages" });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Servidor: Local" }));
+    fireEvent.click(screen.getByRole("button", { name: "Editar Dibujos" }));
+
+    expect(await screen.findByText("Editar servidor")).toBeDefined();
+    expect((screen.getByLabelText("Nombre") as HTMLInputElement).value).toBe(
+      "Dibujos",
+    );
+  });
+
+  it("keeps an empty server workspace separate from Local", async () => {
+    let remoteWorkspace = {
+      tree: null as unknown,
+      activePageId: null as string | null,
+      pages: {},
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "PUT" && typeof init.body === "string") {
+          remoteWorkspace = JSON.parse(init.body);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify(remoteWorkspace), { status: 200 });
+      }),
+    );
+    localStorage.setItem(
+      "excalidraw-storage-servers",
+      JSON.stringify([
+        {
+          id: "server-1",
+          name: "Dibujos",
+          url: "http://127.0.0.1:8787",
+          password: "secret",
+        },
+      ]),
+    );
+
+    await render(<ExcalidrawApp />);
+    await waitFor(() => expect(h.app).toBeDefined());
+    await act(async () => {
+      await h.app.toggleSidebar({ name: "default", tab: "pages" });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Servidor: Local" }));
+    fireEvent.click(
+      document.querySelector(
+        ".app-sidebar-server-option-row .app-sidebar-server-option",
+      )!,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelector(".app-sidebar-folder-row")).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Página 1" })).toBeDefined();
+  });
+
   it("switches pages, updates active highlight, preserves sidebar open, and keeps per-page elements", async () => {
     await render(<ExcalidrawApp />);
     await waitFor(() => expect(h.app).toBeDefined());

@@ -149,8 +149,24 @@ import { fontProviders } from "./data/googleFonts";
 import "./index.scss";
 
 import { AppSidebar } from "./components/AppSidebar";
-import { activePageIdAtom } from "./data/pageNavigation";
+import {
+  activePageIdAtom,
+  createPageNode,
+  findFirstPageId,
+  hasPageId,
+  isPageNode,
+  pageTreeAtom,
+} from "./data/pageNavigation";
+import { ServerPageSync } from "./data/serverPageSync";
+import {
+  fetchServerWorkspace,
+  getActiveStorageServerId,
+  getStorageServer,
+  reportStorageServerError,
+  saveServerWorkspace,
+} from "./data/serverStorage";
 
+import type { ServerWorkspace } from "./data/serverStorage";
 import type { CollabAPI } from "./collab/Collab";
 
 polyfill();
@@ -232,8 +248,75 @@ const initializeScene = async (opts: {
     /^#json=([a-zA-Z0-9_-]+),([a-zA-Z0-9_-]+)$/,
   );
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
+  let roomLinkData = getCollaborationLinkData(window.location.href);
+  const isExternalScene = !!(id || jsonBackendMatch || roomLinkData);
+  const serverId = getActiveStorageServerId();
+  const storageServer =
+    serverId === "local" ? null : getStorageServer(serverId);
+  if (serverId !== "local" && !storageServer) {
+    throw new Error(
+      "No se encontró la configuración del servidor seleccionado.",
+    );
+  }
 
-  const localDataState = importFromLocalStorage(opts.pageId);
+  const localDataState = storageServer
+    ? { elements: [], appState: null }
+    : importFromLocalStorage(opts.pageId);
+
+  if (storageServer && !isExternalScene && !externalUrlMatch) {
+    const remoteWorkspace = await fetchServerWorkspace(storageServer);
+    let workspace: ServerWorkspace;
+    if (
+      !Array.isArray(remoteWorkspace.tree) ||
+      remoteWorkspace.tree.length === 0
+    ) {
+      const page = createPageNode("page", "Página 1");
+      workspace = { tree: [page], activePageId: page.id, pages: {} };
+      await saveServerWorkspace(storageServer, workspace);
+    } else {
+      if (
+        !remoteWorkspace.tree.every(isPageNode) ||
+        !remoteWorkspace.pages ||
+        typeof remoteWorkspace.pages !== "object"
+      ) {
+        throw new Error("El servidor devolvió datos de páginas no válidos.");
+      }
+      const activePageId = hasPageId(
+        remoteWorkspace.tree,
+        remoteWorkspace.activePageId || "",
+      )
+        ? remoteWorkspace.activePageId!
+        : findFirstPageId(remoteWorkspace.tree);
+      if (!activePageId) {
+        throw new Error("El servidor no contiene ninguna página.");
+      }
+      workspace = {
+        tree: remoteWorkspace.tree,
+        activePageId,
+        pages: remoteWorkspace.pages,
+      };
+    }
+
+    appJotaiStore.set(pageTreeAtom, workspace.tree);
+    appJotaiStore.set(activePageIdAtom, workspace.activePageId);
+    const remotePage = workspace.pages[workspace.activePageId];
+    if (remotePage) {
+      if (!Array.isArray(remotePage.elements)) {
+        throw new Error("El servidor devolvió una página no válida.");
+      }
+      opts.excalidrawAPI.addFiles(remotePage.files || []);
+    }
+    return {
+      scene: {
+        elements: restoreElements(remotePage?.elements || [], null, {
+          repairBindings: true,
+          deleteInvisibleElements: true,
+        }),
+        appState: restoreAppState(remotePage?.appState || null, null),
+      },
+      isExternalScene: false,
+    };
+  }
 
   let scene: Omit<
     RestoredDataState,
@@ -250,8 +333,6 @@ const initializeScene = async (opts: {
     appState: restoreAppState(localDataState?.appState, null),
   };
 
-  let roomLinkData = getCollaborationLinkData(window.location.href);
-  const isExternalScene = !!(id || jsonBackendMatch || roomLinkData);
   if (isExternalScene) {
     if (
       // don't prompt if scene is empty
@@ -382,10 +463,32 @@ const ExcalidrawWrapper = () => {
   const isCollabDisabled = isRunningInIframe();
   const [activePageId, setActivePageId] = useAtom(activePageIdAtom);
   const activePageIdRef = useRef(activePageId);
+  const [loadedPageId, setLoadedPageId] = useState<string | null>(null);
+  const [storageServerId, setStorageServerId] = useState(
+    getActiveStorageServerId(),
+  );
+  const serverPageSyncRef = useRef<ServerPageSync | null>(null);
   const pageSwitchAppliedPageIdRef = useRef<string | null>(null);
   const [pageNavigationInitialized, setPageNavigationInitialized] =
     useState(false);
   activePageIdRef.current = activePageId;
+
+  useEffect(() => {
+    const handleStorageServerChange = () => {
+      setLoadedPageId(null);
+      setStorageServerId(getActiveStorageServerId());
+    };
+    window.addEventListener(
+      "excalidraw-storage-server-change",
+      handleStorageServerChange,
+    );
+    return () => {
+      window.removeEventListener(
+        "excalidraw-storage-server-change",
+        handleStorageServerChange,
+      );
+    };
+  }, []);
 
   const { editorTheme, appTheme, setAppTheme } = useHandleAppTheme();
 
@@ -507,6 +610,12 @@ const ExcalidrawWrapper = () => {
             });
         }
       } else {
+        if (getActiveStorageServerId() !== "local") {
+          if (data.scene.files) {
+            excalidrawAPI.addFiles(Object.values(data.scene.files));
+          }
+          return;
+        }
         const fileIds =
           data.scene.elements?.reduce((acc, element) => {
             if (isInitializedImageElement(element)) {
@@ -568,7 +677,7 @@ const ExcalidrawWrapper = () => {
   );
 
   const loadPage = useCallback(
-    (pageId: string) => {
+    async (pageId: string) => {
       if (!excalidrawAPI) {
         return;
       }
@@ -577,6 +686,62 @@ const ExcalidrawWrapper = () => {
       activePageIdRef.current = pageId;
       LocalData.pauseSave("page-switch");
       try {
+        const storageServerId = getActiveStorageServerId();
+        if (storageServerId !== "local") {
+          const server = getStorageServer(storageServerId);
+          if (!server) {
+            throw new Error(
+              "No se encontró la configuración del servidor seleccionado.",
+            );
+          }
+          const workspace = await fetchServerWorkspace(server);
+          if (
+            activePageIdRef.current !== pageId ||
+            getActiveStorageServerId() !== storageServerId
+          ) {
+            return;
+          }
+          const page = workspace.pages?.[pageId];
+          if (page && !Array.isArray(page.elements)) {
+            throw new Error("El servidor devolvió una página no válida.");
+          }
+          if (page?.files?.length) {
+            excalidrawAPI.addFiles(page.files);
+          }
+          const currentAppState = excalidrawAPI.getAppState();
+          const restoredAppState = restoreAppState(
+            page?.appState || null,
+            null,
+          );
+          const scene = {
+            elements: restoreElements(page?.elements || [], null, {
+              repairBindings: true,
+              deleteInvisibleElements: true,
+            }),
+            appState: {
+              ...restoredAppState,
+              openSidebar: currentAppState.openSidebar,
+              defaultSidebarDockedPreference:
+                currentAppState.defaultSidebarDockedPreference,
+              theme: currentAppState.theme,
+              activeTool: currentAppState.activeTool,
+              preferredSelectionTool: currentAppState.preferredSelectionTool,
+              penMode: currentAppState.penMode,
+              penDetected: currentAppState.penDetected,
+              isLoading: false,
+            },
+          };
+          excalidrawAPI.history.clear();
+          excalidrawAPI.updateScene({
+            ...scene,
+            captureUpdate: CaptureUpdateAction.NEVER,
+          });
+          if (activePageIdRef.current === pageId) {
+            setLoadedPageId(pageId);
+          }
+          return;
+        }
+
         const localDataState = importFromLocalStorage(pageId);
         const currentAppState = excalidrawAPI.getAppState();
         const restoredAppState = restoreAppState(localDataState.appState, null);
@@ -605,6 +770,9 @@ const ExcalidrawWrapper = () => {
           captureUpdate: CaptureUpdateAction.NEVER,
         });
         loadImages({ scene, isExternalScene: false });
+        if (activePageIdRef.current === pageId) {
+          setLoadedPageId(pageId);
+        }
       } finally {
         LocalData.resumeSave("page-switch");
       }
@@ -613,8 +781,11 @@ const ExcalidrawWrapper = () => {
   );
 
   const selectPage = useCallback(
-    (pageId: string) => {
+    (pageId: string, forceReload = false) => {
       if (pageId === activePageIdRef.current) {
+        if (forceReload) {
+          loadPage(pageId);
+        }
         return;
       }
       setActivePageId(pageId);
@@ -637,12 +808,25 @@ const ExcalidrawWrapper = () => {
       collabAPI,
       excalidrawAPI,
       pageId: initialPageId,
-    }).then(async (data) => {
-      loadImages(data, /* isInitialLoad */ true);
-      initialStatePromiseRef.current.promise.resolve(data.scene);
-      pageSwitchAppliedPageIdRef.current = initialPageId;
-      setPageNavigationInitialized(true);
-    });
+    })
+      .then(async (data) => {
+        loadImages(data, /* isInitialLoad */ true);
+        initialStatePromiseRef.current.promise.resolve(data.scene);
+        const loadedPageId = appJotaiStore.get(activePageIdAtom);
+        activePageIdRef.current = loadedPageId;
+        pageSwitchAppliedPageIdRef.current = loadedPageId;
+        setLoadedPageId(loadedPageId);
+        setPageNavigationInitialized(true);
+      })
+      .catch((error) => {
+        reportStorageServerError(error);
+        setErrorMessage(
+          error instanceof Error
+            ? error.message
+            : "No se pudo cargar el servidor.",
+        );
+        initialStatePromiseRef.current.promise.resolve(null);
+      });
 
     const onHashChange = async (event: HashChangeEvent) => {
       event.preventDefault();
@@ -681,6 +865,7 @@ const ExcalidrawWrapper = () => {
       }
       if (
         !document.hidden &&
+        getActiveStorageServerId() === "local" &&
         ((collabAPI && !collabAPI.isCollaborating()) || isCollabDisabled)
       ) {
         // don't sync if local state is newer or identical to browser state
@@ -744,11 +929,16 @@ const ExcalidrawWrapper = () => {
     }, SYNC_BROWSER_TABS_TIMEOUT);
 
     const onUnload = () => {
-      LocalData.flushSave();
+      if (getActiveStorageServerId() === "local") {
+        LocalData.flushSave();
+      }
     };
 
     const visibilityChange = (event: FocusEvent | Event) => {
-      if (event.type === EVENT.BLUR || document.hidden) {
+      if (
+        getActiveStorageServerId() === "local" &&
+        (event.type === EVENT.BLUR || document.hidden)
+      ) {
         LocalData.flushSave();
       }
       if (
@@ -778,6 +968,75 @@ const ExcalidrawWrapper = () => {
   }, [isCollabDisabled, collabAPI, excalidrawAPI, setLangCode, loadImages]);
 
   useEffect(() => {
+    if (
+      !excalidrawAPI ||
+      !pageNavigationInitialized ||
+      loadedPageId !== activePageId ||
+      storageServerId === "local" ||
+      isCollaborating
+    ) {
+      serverPageSyncRef.current?.close();
+      serverPageSyncRef.current = null;
+      return;
+    }
+
+    const server = getStorageServer(storageServerId);
+    if (!server) {
+      reportStorageServerError(
+        new Error("No se encontró la configuración del servidor seleccionado."),
+      );
+      return;
+    }
+    const sync = new ServerPageSync(
+      server,
+      activePageId,
+      {
+        elements: [...excalidrawAPI.getSceneElementsIncludingDeleted()],
+        files: Object.values(excalidrawAPI.getFiles()),
+      },
+      (update) => {
+        if (
+          getActiveStorageServerId() !== storageServerId ||
+          activePageIdRef.current !== activePageId
+        ) {
+          return;
+        }
+        if (update.files.length) {
+          excalidrawAPI.addFiles(update.files);
+        }
+        if (update.elements.length) {
+          const currentElements =
+            excalidrawAPI.getSceneElementsIncludingDeleted();
+          const elements = reconcileElements(
+            currentElements,
+            update.elements as RemoteExcalidrawElement[],
+            excalidrawAPI.getAppState(),
+          );
+          excalidrawAPI.updateScene({
+            elements,
+            captureUpdate: CaptureUpdateAction.NEVER,
+          });
+        }
+      },
+      reportStorageServerError,
+    );
+    serverPageSyncRef.current = sync;
+    return () => {
+      sync.close();
+      if (serverPageSyncRef.current === sync) {
+        serverPageSyncRef.current = null;
+      }
+    };
+  }, [
+    activePageId,
+    excalidrawAPI,
+    isCollaborating,
+    loadedPageId,
+    pageNavigationInitialized,
+    storageServerId,
+  ]);
+
+  useEffect(() => {
     if (!excalidrawAPI || !pageNavigationInitialized) {
       return;
     }
@@ -792,6 +1051,9 @@ const ExcalidrawWrapper = () => {
 
   useEffect(() => {
     const unloadHandler = (event: BeforeUnloadEvent) => {
+      if (getActiveStorageServerId() !== "local") {
+        return;
+      }
       LocalData.flushSave();
 
       if (
@@ -827,41 +1089,74 @@ const ExcalidrawWrapper = () => {
     // this check is redundant, but since this is a hot path, it's best
     // not to evaludate the nested expression every time
     if (!LocalData.isSavePaused()) {
-      LocalData.save(
-        elements,
-        appState,
-        files,
-        () => {
-          if (excalidrawAPI) {
+      const pageId = activePageIdRef.current;
+      const storageServerId = getActiveStorageServerId();
+      if (storageServerId !== "local") {
+        if (collabAPI?.isCollaborating()) {
+          return;
+        }
+        serverPageSyncRef.current?.publish(
+          excalidrawAPI?.getSceneElementsIncludingDeleted() || [...elements],
+          Object.values(files),
+          () => {
+            if (!excalidrawAPI || activePageIdRef.current !== pageId) {
+              return;
+            }
             let didChange = false;
-
-            const elements = excalidrawAPI
+            const savedElements = excalidrawAPI
               .getSceneElementsIncludingDeleted()
               .map((element) => {
-                if (
-                  LocalData.fileStorage.shouldUpdateImageElementStatus(element)
-                ) {
-                  const newElement = newElementWith(element, {
-                    status: "saved",
-                  });
-                  if (newElement !== element) {
-                    didChange = true;
-                  }
-                  return newElement;
+                if (element.type === "image" && element.status !== "saved") {
+                  didChange = true;
+                  return newElementWith(element, { status: "saved" });
                 }
                 return element;
               });
-
             if (didChange) {
               excalidrawAPI.updateScene({
-                elements,
+                elements: savedElements,
                 captureUpdate: CaptureUpdateAction.NEVER,
               });
             }
-          }
-        },
-        activePageIdRef.current,
-      );
+          },
+        );
+      } else {
+        LocalData.save(
+          elements,
+          appState,
+          files,
+          () => {
+            if (excalidrawAPI) {
+              let didChange = false;
+              const savedElements = excalidrawAPI
+                .getSceneElementsIncludingDeleted()
+                .map((element) => {
+                  if (
+                    LocalData.fileStorage.shouldUpdateImageElementStatus(
+                      element,
+                    )
+                  ) {
+                    const newElement = newElementWith(element, {
+                      status: "saved",
+                    });
+                    if (newElement !== element) {
+                      didChange = true;
+                    }
+                    return newElement;
+                  }
+                  return element;
+                });
+              if (didChange) {
+                excalidrawAPI.updateScene({
+                  elements: savedElements,
+                  captureUpdate: CaptureUpdateAction.NEVER,
+                });
+              }
+            }
+          },
+          pageId,
+        );
+      }
     }
 
     // Render the debug scene if the debug canvas is available

@@ -145,7 +145,8 @@ export type ActionName =
   | "wrapSelectionInFrame"
   | "toggleWrap"
   | "toggleShapeSwitch"
-  | "togglePolygon";
+  | "togglePolygon"
+  | "openMarkdown";
 
 export type PanelComponentProps = {
   elements: readonly ExcalidrawElement[];

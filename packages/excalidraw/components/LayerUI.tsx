@@ -36,6 +36,7 @@ import { SelectedShapeActions, CompactShapeActions } from "./Actions";
 import { LoadingMessage } from "./LoadingMessage";
 import { MobileMenu } from "./MobileMenu";
 import { PasteChartDialog } from "./PasteChartDialog";
+import { MarkdownDialog } from "./MarkdownDialog";
 import { Section } from "./Section";
 import Stack from "./Stack";
 import { UserList } from "./UserList";
@@ -601,6 +602,12 @@ const LayerUI = ({
           onClose={() => {
             setAppState({ openDialog: null });
           }}
+        />
+      )}
+      {appState.openDialog?.name === "markdown" && (
+        <MarkdownDialog
+          app={app}
+          onClose={() => setAppState({ openDialog: null })}
         />
       )}
       <ActiveConfirmDialog />

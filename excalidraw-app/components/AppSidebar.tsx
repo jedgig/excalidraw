@@ -14,7 +14,7 @@ import {
   getNonDeletedElements,
   isInitializedImageElement,
 } from "@excalidraw/element";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { BinaryFiles } from "@excalidraw/excalidraw/types";
 
@@ -28,6 +28,8 @@ import {
   getPageIds,
   hasFolderId,
   hasPageId,
+  isPageNode,
+  loadLocalPageNavigation,
   movePageNode,
   pageTreeAtom,
   removePageNode,
@@ -41,6 +43,16 @@ import {
 } from "../data/localStorage";
 import { LocalData } from "../data/LocalData";
 import { createZip } from "../data/zip";
+import {
+  fetchServerWorkspace,
+  getActiveStorageServerId,
+  getStorageServer,
+  getStorageServers,
+  saveServerPageImmediately,
+  saveServerWorkspace,
+  saveStorageServer,
+  setActiveStorageServerId,
+} from "../data/serverStorage";
 
 import "./AppSidebar.scss";
 
@@ -53,6 +65,11 @@ import type {
   MouseEvent,
 } from "react";
 import type { DropPosition, PageNode } from "../data/pageNavigation";
+import type {
+  ServerPage,
+  ServerWorkspace,
+  StorageServer,
+} from "../data/serverStorage";
 
 type OwnerWindow = Window & typeof globalThis;
 
@@ -90,6 +107,20 @@ const MoreIcon = () => (
     <circle cx="5" cy="12" r="1.5" />
     <circle cx="12" cy="12" r="1.5" />
     <circle cx="19" cy="12" r="1.5" />
+  </svg>
+);
+
+const EditIcon = () => (
+  <svg
+    aria-hidden="true"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="m15 5 4 4M4 20l4.25-.8L19 8.45 15.55 5 4.8 15.75 4 20Z" />
   </svg>
 );
 
@@ -180,6 +211,14 @@ type SidebarModal =
       value: string;
     }
   | { type: "delete"; node: PageNode }
+  | {
+      type: "server";
+      id?: string;
+      activateAfterSave?: boolean;
+      name: string;
+      url: string;
+      password: string;
+    }
   | { type: "error"; message: string }
   | null;
 
@@ -491,12 +530,26 @@ const getSerializedPage = async (
   pageId: string,
   activePageId: string,
   excalidrawAPI: ReturnType<typeof useExcalidrawAPI>,
+  serverPage?: ServerPage,
 ) => {
   if (pageId === activePageId && excalidrawAPI) {
     return serializeAsJSON(
       excalidrawAPI.getSceneElements(),
       excalidrawAPI.getAppState(),
       excalidrawAPI.getFiles(),
+      "local",
+    );
+  }
+
+  if (serverPage) {
+    const files: BinaryFiles = {};
+    for (const file of serverPage.files || []) {
+      files[file.id] = file;
+    }
+    return serializeAsJSON(
+      serverPage.elements,
+      serverPage.appState || {},
+      files,
       "local",
     );
   }
@@ -528,7 +581,7 @@ const getSerializedPage = async (
 export const AppSidebar = ({
   onPageSelect,
 }: {
-  onPageSelect: (pageId: string) => void;
+  onPageSelect: (pageId: string, forceReload?: boolean) => void;
 }) => {
   const excalidrawAPI = useExcalidrawAPI();
   const [pageTree, setPageTree] = useAtom(pageTreeAtom, {
@@ -539,11 +592,163 @@ export const AppSidebar = ({
   });
   const [modal, setModal] = useState<SidebarModal>(null);
   const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
+  const [storageServerId, setStorageServerId] = useState(
+    getActiveStorageServerId,
+  );
+  const [storageServers, setStorageServers] = useState(getStorageServers);
+  const [isSwitchingServer, setIsSwitchingServer] = useState(false);
   const draggedNodeIdRef = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     nodeId: string;
     position: DropPosition;
   } | null>(null);
+  const [isServerMenuOpen, setIsServerMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const handleStorageError = (event: Event) => {
+      setModal({
+        type: "error",
+        message:
+          (event as CustomEvent<string>).detail ||
+          "No se pudo sincronizar con el servidor.",
+      });
+    };
+    window.addEventListener("excalidraw-storage-error", handleStorageError);
+    return () =>
+      window.removeEventListener(
+        "excalidraw-storage-error",
+        handleStorageError,
+      );
+  }, []);
+
+  const applyWorkspace = useCallback(
+    (workspace: ServerWorkspace) => {
+      if (
+        !Array.isArray(workspace.tree) ||
+        !workspace.tree.every(isPageNode) ||
+        !workspace.pages ||
+        typeof workspace.pages !== "object"
+      ) {
+        throw new Error("El servidor devolvió datos de páginas no válidos.");
+      }
+      const activeId = hasPageId(workspace.tree, workspace.activePageId)
+        ? workspace.activePageId
+        : findFirstPageId(workspace.tree);
+      if (!activeId) {
+        throw new Error("El servidor no contiene ninguna página.");
+      }
+      appJotaiStore.set(pageTreeAtom, workspace.tree);
+      appJotaiStore.set(activePageIdAtom, activeId);
+      setPageTree(workspace.tree);
+      onPageSelect(activeId, true);
+    },
+    [onPageSelect, setPageTree],
+  );
+
+  const activateStorageServer = async (
+    serverId: string,
+    forceReload = false,
+  ) => {
+    if (serverId === storageServerId && !forceReload) {
+      return;
+    }
+    const previousServerId = storageServerId;
+    setIsSwitchingServer(true);
+    try {
+      if (serverId === "local") {
+        const navigation = loadLocalPageNavigation();
+        setActiveStorageServerId("local");
+        setStorageServerId("local");
+        appJotaiStore.set(pageTreeAtom, navigation.tree);
+        appJotaiStore.set(activePageIdAtom, navigation.activePageId);
+        setPageTree(navigation.tree);
+        onPageSelect(navigation.activePageId, true);
+        setIsServerMenuOpen(false);
+        return;
+      }
+
+      const server = getStorageServer(serverId);
+      if (!server) {
+        throw new Error("No se encontró la configuración del servidor.");
+      }
+      if (!server.password) {
+        setModal({
+          type: "server",
+          id: server.id,
+          activateAfterSave: true,
+          name: server.name,
+          url: server.url,
+          password: "",
+        });
+        return;
+      }
+
+      const remoteWorkspace = await fetchServerWorkspace(server);
+      let workspace: ServerWorkspace;
+      if (
+        !Array.isArray(remoteWorkspace.tree) ||
+        remoteWorkspace.tree.length === 0
+      ) {
+        const page = createPageNode("page", "Página 1");
+        workspace = { tree: [page], activePageId: page.id, pages: {} };
+        await saveServerWorkspace(server, workspace);
+      } else {
+        workspace = remoteWorkspace as ServerWorkspace;
+      }
+
+      setActiveStorageServerId(serverId);
+      setStorageServerId(serverId);
+      applyWorkspace(workspace);
+      setIsServerMenuOpen(false);
+    } catch (error) {
+      setActiveStorageServerId(previousServerId);
+      setStorageServerId(previousServerId);
+      console.error("Unable to switch storage server", error);
+      setModal({
+        type: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "No se pudo cambiar de servidor.",
+      });
+    } finally {
+      setIsSwitchingServer(false);
+    }
+  };
+
+  const saveNewServer = async () => {
+    if (modal?.type !== "server") {
+      return;
+    }
+    const shouldActivate =
+      !modal.id || modal.id === storageServerId || modal.activateAfterSave;
+    try {
+      const url = new URL(modal.url.trim());
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new Error("La dirección debe usar HTTP o HTTPS.");
+      }
+      const server: StorageServer = {
+        id: modal.id || crypto.randomUUID(),
+        name: modal.name.trim(),
+        url: url.toString().replace(/\/$/, ""),
+        password: modal.password,
+      };
+      if (!server.name || !server.password) {
+        throw new Error("Indica un nombre y una contraseña.");
+      }
+      saveStorageServer(server);
+      setStorageServers(getStorageServers());
+      setModal(null);
+      if (shouldActivate) {
+        await activateStorageServer(server.id, true);
+      }
+    } catch (error) {
+      setModal({
+        type: "error",
+        message: error instanceof Error ? error.message : "Servidor no válido.",
+      });
+    }
+  };
 
   const clearDragState = () => {
     draggedNodeIdRef.current = null;
@@ -710,26 +915,32 @@ export const AppSidebar = ({
 
   const deleteItem = (node: PageNode) => {
     setModal(null);
-    LocalData.flushSave();
+    const storageServerId = getActiveStorageServerId();
+    const isLocalStorage = storageServerId === "local";
+    if (isLocalStorage) {
+      LocalData.flushSave();
+    }
     const nextTree = removePageNode(pageTree, node.id);
     const treeWithPage =
       findFirstPageId(nextTree) === null
         ? [createPageNode("page", "Página 1")]
         : nextTree;
-    try {
-      for (const pageId of getPageIds(node)) {
-        removePageDataFromLocalStorage(pageId);
+    if (isLocalStorage) {
+      try {
+        for (const pageId of getPageIds(node)) {
+          removePageDataFromLocalStorage(pageId);
+        }
+      } catch (error) {
+        console.error(`Unable to delete ${node.type} ${node.name}`, error);
+        setModal({
+          type: "error",
+          message:
+            error instanceof Error
+              ? error.message
+              : "No se pudo borrar el archivo o la carpeta.",
+        });
+        return;
       }
-    } catch (error) {
-      console.error(`Unable to delete ${node.type} ${node.name}`, error);
-      setModal({
-        type: "error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "No se pudo borrar el archivo o la carpeta.",
-      });
-      return;
     }
 
     const nextActivePageId = hasPageId(treeWithPage, activePageId)
@@ -755,7 +966,20 @@ export const AppSidebar = ({
     }
 
     try {
-      LocalData.flushSave();
+      const storageServerId = getActiveStorageServerId();
+      const server =
+        storageServerId === "local" ? null : getStorageServer(storageServerId);
+      if (storageServerId !== "local" && !server) {
+        throw new Error(
+          "No se encontró la configuración del servidor seleccionado.",
+        );
+      }
+      if (!server) {
+        LocalData.flushSave();
+      }
+      const remoteWorkspace = server
+        ? await fetchServerWorkspace(server)
+        : null;
       const pages =
         node.type === "page"
           ? [{ node, path: `${getSafeFileName(node.name)}.excalidraw` }]
@@ -767,6 +991,10 @@ export const AppSidebar = ({
             page.id,
             activePageId,
             excalidrawAPI,
+            remoteWorkspace?.pages?.[page.id] ||
+              (server
+                ? { elements: [], appState: null, files: [] }
+                : undefined),
           ),
         })),
       );
@@ -856,22 +1084,41 @@ export const AppSidebar = ({
         };
       });
 
+      const storageServerId = getActiveStorageServerId();
+      const server =
+        storageServerId === "local" ? null : getStorageServer(storageServerId);
+      if (storageServerId !== "local" && !server) {
+        throw new Error(
+          "No se encontró la configuración del servidor seleccionado.",
+        );
+      }
+
       try {
         for (const { node, data } of importedPages) {
-          savePageDataToLocalStorage(node.id, data.elements, data.appState);
-          const { erroredFiles } = await LocalData.fileStorage.saveFiles({
-            elements: data.elements,
-            files: data.files,
-          });
-          if (erroredFiles.size) {
-            throw new Error(
-              `No se pudieron guardar ${erroredFiles.size} imágenes importadas.`,
-            );
+          if (server) {
+            await saveServerPageImmediately(server, node.id, {
+              elements: data.elements,
+              appState: data.appState,
+              files: Object.values(data.files),
+            });
+          } else {
+            savePageDataToLocalStorage(node.id, data.elements, data.appState);
+            const { erroredFiles } = await LocalData.fileStorage.saveFiles({
+              elements: data.elements,
+              files: data.files,
+            });
+            if (erroredFiles.size) {
+              throw new Error(
+                `No se pudieron guardar ${erroredFiles.size} imágenes importadas.`,
+              );
+            }
           }
         }
       } catch (error) {
-        for (const { node } of importedPages) {
-          removePageDataFromLocalStorage(node.id);
+        if (!server) {
+          for (const { node } of importedPages) {
+            removePageDataFromLocalStorage(node.id);
+          }
         }
         throw error;
       }
@@ -905,6 +1152,12 @@ export const AppSidebar = ({
     saveName();
   };
 
+  const selectedServerName =
+    storageServerId === "local"
+      ? "Local"
+      : storageServers.find((server) => server.id === storageServerId)?.name ||
+        "Servidor";
+
   return (
     <>
       <DefaultSidebar>
@@ -915,7 +1168,84 @@ export const AppSidebar = ({
         </DefaultSidebar.TabTriggers>
         <Sidebar.Tab tab="pages" className="app-sidebar-pages">
           <header className="app-sidebar-pages-header">
-            <h2>Páginas</h2>
+            <div className="app-sidebar-server-picker">
+              <button
+                type="button"
+                className="app-sidebar-server-trigger"
+                aria-label={`Servidor: ${selectedServerName}`}
+                aria-expanded={isServerMenuOpen}
+                onClick={() => setIsServerMenuOpen((isOpen) => !isOpen)}
+              >
+                <span>{selectedServerName}</span>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <path d="m4 6 4 4 4-4" />
+                </svg>
+              </button>
+              {isServerMenuOpen && (
+                <div className="app-sidebar-server-menu">
+                  <button
+                    type="button"
+                    className="app-sidebar-server-option"
+                    data-active={storageServerId === "local"}
+                    disabled={isSwitchingServer}
+                    onClick={() => void activateStorageServer("local")}
+                  >
+                    Local
+                  </button>
+                  {storageServers.map((server) => (
+                    <div
+                      className="app-sidebar-server-option-row"
+                      key={server.id}
+                    >
+                      <button
+                        type="button"
+                        className="app-sidebar-server-option"
+                        data-active={storageServerId === server.id}
+                        disabled={isSwitchingServer}
+                        onClick={() => void activateStorageServer(server.id)}
+                      >
+                        <span>{server.name}</span>
+                        <small>{server.url}</small>
+                      </button>
+                      <button
+                        type="button"
+                        className="app-sidebar-server-edit"
+                        aria-label={`Editar ${server.name}`}
+                        title={`Editar ${server.name}`}
+                        onClick={() => {
+                          setIsServerMenuOpen(false);
+                          setModal({ type: "server", ...server });
+                        }}
+                      >
+                        <EditIcon />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="app-sidebar-server-add"
+                    onClick={() => {
+                      setIsServerMenuOpen(false);
+                      setModal({
+                        type: "server",
+                        name: "",
+                        url: "http://127.0.0.1:8787",
+                        password: "",
+                      });
+                    }}
+                  >
+                    <span aria-hidden="true">+</span>
+                    Añadir servidor
+                  </button>
+                </div>
+              )}
+            </div>
             <div>
               <button
                 type="button"
@@ -997,6 +1327,78 @@ export const AppSidebar = ({
                 actionType="primary"
                 type="submit"
                 disabled={!modal.value.trim()}
+              />
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {modal?.type === "server" && (
+        <Dialog
+          size="small"
+          title={modal.id ? "Editar servidor" : "Añadir servidor"}
+          onCloseRequest={() => setModal(null)}
+        >
+          <form
+            className="app-sidebar-modal"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveNewServer();
+            }}
+          >
+            <label htmlFor="app-sidebar-server-name">Nombre</label>
+            <input
+              id="app-sidebar-server-name"
+              autoFocus
+              required
+              value={modal.name}
+              onChange={(event) => {
+                const name = event.currentTarget.value;
+                setModal((current) =>
+                  current?.type === "server" ? { ...current, name } : current,
+                );
+              }}
+            />
+            <label htmlFor="app-sidebar-server-url">
+              Dirección del servidor
+            </label>
+            <input
+              id="app-sidebar-server-url"
+              type="url"
+              required
+              value={modal.url}
+              onChange={(event) => {
+                const url = event.currentTarget.value;
+                setModal((current) =>
+                  current?.type === "server" ? { ...current, url } : current,
+                );
+              }}
+            />
+            <label htmlFor="app-sidebar-server-password">
+              Contraseña común
+            </label>
+            <input
+              id="app-sidebar-server-password"
+              type="password"
+              required
+              value={modal.password}
+              onChange={(event) => {
+                const password = event.currentTarget.value;
+                setModal((current) =>
+                  current?.type === "server"
+                    ? { ...current, password }
+                    : current,
+                );
+              }}
+            />
+            <div className="app-sidebar-modal-actions">
+              <DialogActionButton
+                label="Cancelar"
+                onClick={() => setModal(null)}
+              />
+              <DialogActionButton
+                label={modal.id ? "Guardar" : "Añadir"}
+                actionType="primary"
+                type="submit"
               />
             </div>
           </form>
